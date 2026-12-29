@@ -34,7 +34,56 @@ table{width:100%;border-collapse:collapse}th{text-align:left;font-size:10px;text
 let DATA=null,view='kpi';const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
 function init(){const now=new Date(),y=document.getElementById('year'),m=document.getElementById('month');for(let n=2026;n<=2035;n++)y.add(new Option(n,n,n===now.getFullYear(),n===now.getFullYear()));MONTHS.forEach((v,i)=>m.add(new Option(v,i+1,i===now.getMonth(),i===now.getMonth())));load()}
 function show(v){view=v;document.getElementById('tabKpi').classList.toggle('active',v==='kpi');document.getElementById('tabOfe').classList.toggle('active',v==='ofe');render()}
-function load(){document.getElementById('content').innerHTML='<div class="empty"><strong>Loading dashboard</strong>Retrieving the selected reporting period…</div>';google.script.run.withSuccessHandler(d=>{DATA=d;document.getElementById('periodLabel').textContent='REPORTING PERIOD  ·  '+MONTHS[(d.month||1)-1].toUpperCase()+' '+d.year;const ss=d.sync||{},available=Object.values(ss).filter(x=>x&&x.status==='Available').length;document.getElementById('hubStatus').textContent=available+' of 3 source systems connected';document.getElementById('hubDot').className='dot '+(available===3?'ok':'');render()}).withFailureHandler(e=>{document.getElementById('content').innerHTML='<div class="error">Unable to load dashboard: '+esc(e.message||e)+'</div>'}).hubGetDashboard(+document.getElementById('year').value,+document.getElementById('month').value)}
+let __fmsLoadSeq=0;
+async function load(){
+  const content=document.getElementById('content');
+  const year=Number(document.getElementById('year').value);
+  const month=Number(document.getElementById('month').value);
+  const seq=++__fmsLoadSeq;
+  content.innerHTML='<div class="empty"><strong>Loading dashboard</strong>Retrieving the selected reporting period…</div>';
+  document.getElementById('hubStatus').textContent='Connecting to Central Data Hub';
+  document.getElementById('hubDot').className='dot';
+  document.getElementById('periodLabel').textContent='Preparing reporting period…';
+  if(!Number.isInteger(year)||!Number.isInteger(month)||month<1||month>12){
+    content.innerHTML='<div class="error">Invalid reporting period. Please select a valid year and month.</div>';
+    return;
+  }
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),20000);
+  try{
+    const response=await fetch('/api/dashboard?year='+encodeURIComponent(year)+'&month='+encodeURIComponent(month),{
+      method:'GET',
+      headers:{'Accept':'application/json'},
+      cache:'no-store',
+      signal:controller.signal
+    });
+    const raw=await response.text();
+    let d;
+    try{d=JSON.parse(raw);}catch(_){throw new Error('Dashboard API returned an invalid response. HTTP '+response.status+'.');}
+    if(!response.ok||d.error)throw new Error(d.error||('Dashboard request failed (HTTP '+response.status+').'));
+    if(!d||typeof d!=='object')throw new Error('Dashboard API returned an empty or invalid data object.');
+    if(seq!==__fmsLoadSeq)return;
+    DATA=d;
+    const reportYear=Number(d.year)||year;
+    const reportMonth=Number(d.month)||month;
+    document.getElementById('periodLabel').textContent='REPORTING PERIOD  ·  '+MONTHS[reportMonth-1].toUpperCase()+' '+reportYear;
+    const ss=d.sync||{};
+    const available=Object.values(ss).filter(x=>x&&x.status==='Available').length;
+    document.getElementById('hubStatus').textContent=available+' of 3 source systems connected';
+    document.getElementById('hubDot').className='dot '+(available===3?'ok':'');
+    render();
+  }catch(e){
+    if(seq!==__fmsLoadSeq)return;
+    const message=e&&e.name==='AbortError'
+      ?'Dashboard request timed out after 20 seconds. Check the Central Data Hub response and try Refresh.'
+      :(e&&e.message?e.message:'Unable to load dashboard.');
+    document.getElementById('hubStatus').textContent='Dashboard connection issue';
+    document.getElementById('hubDot').className='dot';
+    content.innerHTML='<div class="error">Unable to load dashboard: '+esc(message)+'</div>';
+  }finally{
+    clearTimeout(timeout);
+  }
+}
 function n(v){return typeof v==='number'&&isFinite(v)?v:null}function fmt(v,unit){if(v===null||v===undefined||v===''||!isFinite(Number(v)))return'—';let x=Number(v);let s=x.toLocaleString('en-MY',{maximumFractionDigits:2});return s+(unit?' '+unit:'')}
 function percent(v){if(v===null||v===undefined||v==='')return'—';let x=Number(v);if(!isFinite(x))return'—';return (Math.abs(x)<=1?x*100:x).toFixed(1)+'%'}
 function statusClass(s){s=String(s||'').trim().toLowerCase();if(s.includes('not achiev')||s.includes('below')||s.includes('fail')||s==='missed')return'bad';if(s.includes('pending')||s.includes('provisional')||s.includes('not available'))return'pending';if(s.includes('achiev')||s==='good'||s==='on track'||s==='pass')return'good';return'warn'}
